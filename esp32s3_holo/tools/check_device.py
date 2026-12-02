@@ -41,11 +41,40 @@ with serial.Serial() as port:
     fps = (int(state["frames"])-int(first["frames"])) / (time.monotonic()-start)
     assert fps >= 20, fps
 
+    # USB n/l dispatch the same actions as the BOOT button. A previous test
+    # may have left the manual cursor anywhere in the fixed sequence.
+    def command(key):
+        port.write(key)
+        time.sleep(.10)
+        return status()
+
+    sequence = ("hula","fistbump","jazzhands","knock","inspect","listen","brush","brace",
+                "tap","bow","recoil","wave","sidestep","pivot","hop","rebound")
+    for _ in sequence:
+        if command(b"n")["action"]=="hula":
+            break
+    else:
+        raise RuntimeError("Manual sequence did not reach hula")
+    for expected in (*sequence[1:], "hula"):
+        state = command(b"n")
+        assert state["action"]==expected, (expected,state)
+    dance_event = int(state["event"])
+    initial_light = int(state["light"])
+    levels = []
+    for _ in range(4):
+        state = command(b"l")
+        levels.append(int(state["light"]))
+        assert int(state["event"])==dance_event, state
+    cycle = [32,62,102,160]
+    start_level = cycle.index(initial_light)
+    assert levels==[cycle[(start_level+i+1)%4] for i in range(4)], levels
+
     events, best, scores = {}, {}, {}
     onsets, counts = {}, Counter()
     jumps, missed = set(), 0
-    deadline = time.monotonic() + 75
-    while time.monotonic() < deadline:
+    dance_frames, dance_times = [], []
+    start = time.monotonic()
+    while time.monotonic()-start < 160:
         state = status()
         event, action = int(state["event"]), state["action"]
         events[event] = action
@@ -57,23 +86,33 @@ with serial.Serial() as port:
             time.sleep(.15)
             port.reset_input_buffer()
             continue
-        image = ImageOps.mirror(Image.frombytes("RGB", (128,128), raw, "raw", "BGR;16"))
+        image = Image.frombytes("RGB", (128,128), raw, "raw", "BGR;16")
+        if state["mirror"]=="1":
+            image = ImageOps.mirror(image)
         box = image.getbbox()
         assert box and min(box[0],box[1],128-box[2],128-box[3]) >= 3, box
         if state["air"]=="1":
             jumps.add(event)
         counts[action] += 1
+        if event==dance_event:
+            dance_frames.append(image.resize((256,256),Image.Resampling.NEAREST))
+            dance_times.append(time.monotonic())
         onset = onsets.setdefault(event,image)
         score = sum(ImageStat.Stat(ImageChops.difference(image,onset)).sum)
         if score >= scores.get(action,0):
             best[action], scores[action] = image, score
-        time.sleep(.16)
+        if len(best)==len(sequence) and jumps and time.monotonic()-start>=65:
+            break
+        time.sleep(.06 if event==dance_event else .16)
     ordered = sorted(events.items())
     for i,(event,action) in enumerate(ordered):
         assert action not in [name for number,name in ordered[:i] if event-number<=4], ordered
-    assert len(best)>=8 and jumps and sum(counts.values())>=100, (counts,jumps)
-    actions = [a for a in ("inspect","brace","brush","wave","tap","bow","listen","recoil",
-                           "sidestep","pivot","hop","rebound") if a in best]
+    assert len(best)==len(sequence) and jumps and sum(counts.values())>=100, (counts,jumps)
+    assert len(dance_frames)>=8, len(dance_frames)
+    durations = [max(20,round(100*(b-a))*10) for a,b in zip(dance_times,dance_times[1:])]
+    dance_frames[0].save(args.out/"rocky-hula.gif",save_all=True,append_images=dance_frames[1:],
+                         duration=durations+[durations[-1]],loop=0,disposal=1)
+    actions = list(sequence)
     sheet = Image.new("RGB", (4*192, ((len(actions)+3)//4)*214))
     draw = ImageDraw.Draw(sheet)
     for i,action in enumerate(actions):
@@ -82,6 +121,7 @@ with serial.Serial() as port:
         draw.text((x+5,y+191),action,fill="white")
     sheet.save(args.out/"rocky-actions.png")
     report = {"fps":round(fps,2),"samples":sum(counts.values()),"incomplete_usb_transfers":missed,
-              "actions_seen":actions,"event_order":[a for _,a in ordered],"airborne_events":len(jumps)}
+              "actions_seen":actions,"event_order":[a for _,a in ordered],"airborne_events":len(jumps),
+              "usb_manual_cycle":actions,"usb_brightness_cycle":levels,"hula_frames":len(dance_frames)}
     (args.out/"device.json").write_text(json.dumps(report,indent=2),encoding="utf-8")
     print(json.dumps(report), flush=True)

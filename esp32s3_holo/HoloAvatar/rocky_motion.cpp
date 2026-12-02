@@ -77,9 +77,10 @@ void solveLimb(Pose& pose, unsigned group, Vec target) {
     pose.bones[2*group]=aim(knee,tip,mid,target);
 }
 
-enum Action { Inspect, Listen, Brush, Brace, Tap, Bow, Recoil, Wave, Sidestep, Pivot, Hop, Rebound, Count };
+enum Action { Hula, FistBump, JazzHands, Knock, Inspect, Listen, Brush, Brace, Tap, Bow, Recoil, Wave, Sidestep, Pivot, Hop, Rebound, Count };
 struct ActionSpec { const char* name; uint16_t ms; };
 constexpr ActionSpec specs[Count]={
+    {"hula",5000},{"fistbump",2550},{"jazzhands",2650},{"knock",2900},
     {"inspect",2650},{"listen",2300},{"brush",2900},{"brace",2600},
     {"tap",2050},{"bow",2000},{"recoil",1650},{"wave",2100},
     {"sidestep",2450},{"pivot",2150},{"hop",1740},{"rebound",2550}
@@ -97,6 +98,12 @@ struct Plan {
     float gain, side, turn;
     Vec travel;
 };
+// Crossfade the torso and the five world-space contact targets, then solve IK.
+// A button press during a jump can thus bring the feet back down smoothly.
+struct Rig {
+    Vec center, tips[5];
+    float yaw, roll, pitch;
+};
 struct Director {
     uint32_t rng, lastMs, elapsed, number;
     uint8_t age[Count];
@@ -104,7 +111,9 @@ struct Director {
     float heading, breath;
     Vec position;
     Plan plan;
-    bool started, inAir;
+    unsigned nextManual;
+    Rig visible, outgoing;
+    bool started, inAir, blending;
 };
 Director director;
 float between(float low,float high) {
@@ -117,7 +126,7 @@ float boundedStep(float start,float step,float low,float high) {
     if (start+step<low || start+step>high) step=-step;
     return fminf(high,fmaxf(low,start+step))-start;
 }
-Plan choose() {
+Action choose() {
     unsigned weights[Count]={}, total=0;
     for (unsigned i=0;i<Count;++i) {
         unsigned age=director.age[i];
@@ -129,10 +138,13 @@ Plan choose() {
     unsigned ticket=unsigned(between(0,float(total)));
     unsigned id=0;
     while (id+1<Count && ticket>=weights[id]) { ticket-=weights[id]; ++id; }
+    return Action(id);
+}
+Plan makePlan(Action id) {
     for (auto& age : director.age) if (age<31) ++age;
     director.age[id]=0;
     Plan p={};
-    p.kind=Action(id);
+    p.kind=id;
     p.duration=uint32_t(specs[id].ms*between(.83f,1.22f));
     p.pause=uint32_t(between(90,1120));
     p.gain=between(.78f,1.14f);
@@ -149,7 +161,7 @@ Plan choose() {
 void advance(uint32_t now) {
     if (!director.started) {
         if (!director.rng) reset(0xa3c59ac3u);
-        director.plan=choose(); director.number=1; director.started=true; director.lastMs=now;
+        director.plan=makePlan(choose()); director.number=1; director.started=true; director.lastMs=now;
     }
     uint32_t dt=now-director.lastMs;
     director.lastMs=now;
@@ -161,7 +173,7 @@ void advance(uint32_t now) {
         director.heading+=director.plan.turn;
         director.position=director.position+director.plan.travel;
         director.rest=director.plan.nextRest;
-        director.plan=choose();
+        director.plan=makePlan(choose());
         ++director.number;
     }
 }
@@ -217,6 +229,42 @@ Gesture act(const Plan& p,float u) {
     float rhythm=sinf(2*pi*p.beats*fraction(u,.15f,.85f));
     float side=p.side;
     switch (p.kind) {
+    case Hula: {
+        float dance=envelope(u,0,.13f,.87f,1);
+        float phase=2*pi*(2+(p.beats%2))*fraction(u,.10f,.90f);
+        float sway=side*sinf(phase), follow=side*sinf(phase-.60f);
+        Vec lateral=yawPoint({1,0,0},-director.heading);
+        g.shift={104*sway*dance,(-73-38*cosf(2*phase))*dance,33*cosf(phase)*dance};
+        g.roll=-.17f*sway*dance; g.yaw=.19f*follow*dance; g.pitch=.09f*dance;
+        g.left=mix(g.left,Vec{-184,674+102*cosf(phase),593}+lateral*(229*sway),dance);
+        g.right=mix(g.right,Vec{213,770+104*cosf(phase-.60f),490}+lateral*(242*follow),dance);
+        break;
+    }
+    case FistBump: {
+        float offer=envelope(u,.20f,.42f,.70f,.86f);
+        float contact=envelope(u,.51f,.57f,.60f,.68f);
+        g.right=mix(g.right,{330,603,422},strength);
+        g.right=mix(g.right,{475,780,745-76*contact},offer);
+        g.pitch=.19f*offer-.09f*contact; g.shift.z=67*offer;
+        break;
+    }
+    case JazzHands: {
+        float flutter=sinf(2*pi*(p.beats+2)*fraction(u,.23f,.78f));
+        g.left=mix(g.left,{-552-53*flutter,804+75*flutter,509},strength);
+        g.right=mix(g.right,{665-58*flutter,910-71*flutter,479},strength);
+        g.shift.y=(46+29*flutter)*strength; g.pitch=-.13f*strength;
+        break;
+    }
+    case Knock: {
+        // Two quick contacts, a listen, then a single answering tap.
+        float hit=envelope(u,.19f,.25f,.26f,.33f)+envelope(u,.33f,.39f,.40f,.47f)
+                 +envelope(u,.65f,.72f,.74f,.83f);
+        float listen=envelope(u,.42f,.51f,.60f,.70f);
+        g.left=mix(g.left,{-249,660,554},strength);
+        g.left=g.left+Vec{-55,60,230}*hit;
+        g.roll=.18f*listen; g.pitch=.13f*hit; g.shift.z=46*hit;
+        break;
+    }
     case Inspect:
         g.right=mix(g.right,{395,506,482},strength);
         g.pitch=.27f*strength; g.roll=.14f*side*strength;
@@ -295,35 +343,71 @@ const char* currentAction() { return specs[director.plan.kind].name; }
 uint32_t actionNumber() { return director.number; }
 bool airborne() { return director.inAir; }
 
+void nextAction(uint32_t nowMs) {
+    if (director.started) {
+        director.outgoing=director.visible;
+        director.blending=true;
+        const Plan& p=director.plan;
+        float u=fraction(float(director.elapsed),0,float(p.duration));
+        Gesture g=act(p,u);
+        director.position=director.position+p.travel*g.travel;
+        if (p.kind==Pivot || p.kind==Sidestep) director.heading+=g.yaw;
+        if (u>=.5f) director.rest=p.nextRest;
+    }
+    director.plan=makePlan(Action(director.nextManual));
+    director.nextManual=(director.nextManual+1)%Count;
+    director.started=true;
+    director.lastMs=nowMs;
+    director.elapsed=0;
+    ++director.number;
+}
+
 void evaluate(uint32_t nowMs, Pose& pose) {
     advance(nowMs);
     const Plan& p=director.plan;
     float u=fraction(float(director.elapsed),0,float(p.duration));
     Gesture g=act(p,u);
-    director.inAir=g.air>.00001f;
     Vec center=director.position+p.travel*g.travel;
-    Basis basis=bodyRotation(director.heading+g.yaw,g.roll,g.pitch);
-    pose.body={basis,bodyPivot+center+g.shift-basis.apply(bodyPivot)};
-    pose.bones[0]={identity,{}};
+    Rig rig={};
+    rig.center=bodyPivot+center+g.shift;
+    rig.yaw=director.heading+g.yaw; rig.roll=g.roll; rig.pitch=g.pitch;
+    Basis basis=bodyRotation(rig.yaw,rig.roll,rig.pitch);
+    Transform body={basis,rig.center-basis.apply(bodyPivot)};
     for (unsigned i=0;i<3;++i) {
         float w=g.footTravel[i];
         Vec foot=yawPoint(tips[i+1],director.heading+p.turn*w)*(1-.14f*g.air);
         foot=foot+director.position+p.travel*w;
         foot.y=tips[i+1].y+g.footLift[i];
-        solveLimb(pose,i+1,basis.transpose(foot-pose.body.offset));
+        rig.tips[i]=foot;
     }
+    rig.tips[3]=body.apply(g.left);
+    rig.tips[4]=body.apply(g.right);
     if (p.kind==Brace) {
         // The planted palm stays in world space even as the torso shifts.
         Vec palm=yawPoint({523,38,480},director.heading)+director.position;
-        g.right=mix(g.right,basis.transpose(palm-pose.body.offset),envelope(u,0,.27f,.73f,1));
+        rig.tips[4]=mix(rig.tips[4],palm,envelope(u,0,.27f,.73f,1));
     }
     if (p.kind==Inspect) {
         float sweep=sinf(2*pi*p.beats*fraction(u,.26f,.72f));
         Vec floor=yawPoint({-143+p.side*145*sweep,29,708},director.heading)+director.position;
-        g.left=mix(g.left,basis.transpose(floor-pose.body.offset),envelope(u,0,.26f,.72f,1));
+        rig.tips[3]=mix(rig.tips[3],floor,envelope(u,0,.26f,.72f,1));
     }
-    solveLimb(pose,4,g.left);
-    solveLimb(pose,5,g.right);
+    if (director.blending) {
+        float t=ease(fraction(float(director.elapsed),0,220));
+        const Rig& old=director.outgoing;
+        rig.center=mix(old.center,rig.center,t);
+        rig.yaw=old.yaw+(rig.yaw-old.yaw)*t;
+        rig.roll=old.roll+(rig.roll-old.roll)*t;
+        rig.pitch=old.pitch+(rig.pitch-old.pitch)*t;
+        for (unsigned i=0;i<5;++i) rig.tips[i]=mix(old.tips[i],rig.tips[i],t);
+        basis=bodyRotation(rig.yaw,rig.roll,rig.pitch);
+        director.blending=t<1;
+    }
+    director.visible=rig;
+    director.inAir=rig.tips[0].y>tips[1].y+.01f && rig.tips[1].y>tips[2].y+.01f && rig.tips[2].y>tips[3].y+.01f;
+    pose.body={basis,rig.center-basis.apply(bodyPivot)};
+    pose.bones[0]={identity,{}};
+    for (unsigned i=0;i<5;++i) solveLimb(pose,i+1,basis.transpose(rig.tips[i]-pose.body.offset));
 }
 
 Vec deform(const Pose& pose, unsigned group, Skin skin, Vec rest) {

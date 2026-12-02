@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include <esp_random.h>
+#include "boot_button.h"
 #include "rocky_motion.h"
 #include "panel.h"
 #include "rocky_render.h"
@@ -48,25 +49,17 @@ void nextLight() {
     needsRedraw = true;
 }
 
+void nextAction() {
+    view = View::Rocky;
+    holo::motion::nextAction(millis());
+    needsRedraw = true;
+}
+
 void pollButton() {
-    static bool raw = HIGH, stable = HIGH;
-    static uint32_t changed = 0, pressed = 0;
-    const uint32_t now = millis();
-    const bool sample = digitalRead(bootButton);
-    if (sample != raw) {
-        raw = sample;
-        changed = now;
-    }
-    if (raw == stable || now - changed < 30) return;
-    stable = raw;
-    if (stable == LOW) {
-        pressed = now;
-    } else if (now - pressed >= 850) {
-        view = view == View::Rocky ? View::Black : view == View::Black ? View::Dark : View::Rocky;
-        needsRedraw = true;
-    } else {
-        nextLight();
-    }
+    static BootButton button;
+    ButtonEvent event = button.update(digitalRead(bootButton) == LOW, millis());
+    if (event == ButtonEvent::NextAction) nextAction();
+    if (event == ButtonEvent::NextLight) nextLight();
 }
 
 void pollUsb() {
@@ -82,6 +75,7 @@ void pollUsb() {
             case 'b': view = View::Black; break;
             case 'd': view = View::Dark; break;
             case 'l': nextLight(); break;
+            case 'n': nextAction(); break;
             case 'm': mirrorForCube = !mirrorForCube; break;
             case 'r': orientation = (orientation + 1) % 4; panel::setRotation(orientation); break;
             default: continue;

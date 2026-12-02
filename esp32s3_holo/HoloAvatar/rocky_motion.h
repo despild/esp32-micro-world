@@ -32,6 +32,7 @@ struct Pose {
 };
 Skin bind(unsigned group, Vec point);
 void reset(uint32_t seed);
+void nextAction(uint32_t nowMs);
 void evaluate(uint32_t nowMs, Pose& pose);
 const char* currentAction();
 uint32_t actionNumber();
