@@ -10,6 +10,7 @@ Games, pets, PC controllers and hardware projects for ESP32 boards.
 
 | Board / 보드 | Documentation / 문서 |
 |---|---|
+| ESP32-S3FH4R2 · 0.85-inch LCD · 128×128 | [로키 홀로아바타](esp32s3_holo/README.md) · [동작 미리보기](esp32s3_holo/preview.gif) |
 | ESP32-C3 mini · 0.42-inch OLED · 72×40 | [한국어](esp32c3mini-oled0.42-72x40/README.md) · [English](esp32c3mini-oled0.42-72x40/README.en.md) · [사용 가이드 / User guide](esp32c3mini-oled0.42-72x40/USER_GUIDE.md) |
 
 ```sh
